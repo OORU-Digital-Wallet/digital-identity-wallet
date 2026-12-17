@@ -5,6 +5,7 @@ import { SDJWTCredential, CampusIdClaims } from '../types/campusId';
 import { ClaimToggleRow } from '../components/ClaimToggleRow';
 import { submitPresentationProof } from '../services/openid4vp';
 import { logSharedHistory } from '../services/storage';
+import { recordReceipt } from '../services/receiptLog';
 
 interface SharingConsentModalProps {
   isOpen: boolean;
@@ -74,6 +75,13 @@ export const SharingConsentModal: React.FC<SharingConsentModalProps> = ({
       disclosedClaims: [],
       withheldClaims: ['name', 'roll_number', 'branch', 'enrollment_status', 'valid_until'],
       outcome: 'REJECTED',
+    });
+    recordReceipt({
+      event: 'share_rejected',
+      counterparty: request.verifier.domain,
+      credentialId: credential.id,
+      fields: [],
+      outcome: 'declined by holder',
     });
     onClose();
   };

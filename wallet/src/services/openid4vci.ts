@@ -8,6 +8,7 @@ import { CampusIdClaims, SDJWTCredential } from '../types/campusId';
 import { createProofOfPossessionJWT } from './crypto';
 import { parseSDJWTCredential } from './sdjwt';
 import { getOrCreateHolderKey, saveCredential } from './storage';
+import { recordReceipt } from './receiptLog';
 
 export interface CredentialOfferPayload {
   credential_issuer: string;
@@ -192,5 +193,13 @@ export const claimCredentialFromOffer = async (
 
   // 6. Save in wallet secure storage
   await saveCredential(credentialRecord);
+  await recordReceipt({
+    event: 'credential_received',
+    counterparty: issuerBase,
+    credentialId: credentialRecord.id,
+    fields: Object.keys(fullClaims),
+    outcome: 'stored',
+    payload: rawSDJWT,
+  });
   return credentialRecord;
 };
