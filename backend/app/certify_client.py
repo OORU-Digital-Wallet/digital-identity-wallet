@@ -1,4 +1,3 @@
-import json
 import secrets
 import time
 import urllib.parse
@@ -12,6 +11,8 @@ from app.models import CredentialRecord
 # In-memory offer store for pre-authorized OpenID4VCI offers
 OFFER_STORE: dict[str, dict[str, Any]] = {}
 VCI_TOKENS: dict[str, dict[str, Any]] = {}
+# Offers served by reference at /api/v1/issuer/credential-offers/{offer_id}
+OFFER_BY_ID: dict[str, dict[str, Any]] = {}
 
 
 class CertifyClient:
@@ -36,8 +37,12 @@ class CertifyClient:
                     }
                 },
             }
-            offer_json = urllib.parse.quote(json.dumps(offer_data, separators=(",", ":")))
-            return f"openid-credential-offer://?credential_offer={offer_json}"
+            # Offer by reference, the way Inji Certify issues it. The QR stays small and wallets
+            # built for Inji fetch the offer JSON from this address.
+            offer_id = secrets.token_urlsafe(16)
+            OFFER_BY_ID[offer_id] = offer_data
+            ref = f"{settings.public_base_url.rstrip('/')}/api/v1/issuer/credential-offers/{offer_id}"
+            return f"openid-credential-offer://?credential_offer_uri={urllib.parse.quote(ref, safe='')}"
 
 
         async with httpx.AsyncClient(timeout=15) as c:

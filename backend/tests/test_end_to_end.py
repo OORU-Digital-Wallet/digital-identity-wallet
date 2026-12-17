@@ -99,10 +99,14 @@ async def test_openid4vci_discovery_and_issuance(client):
     offer_uri = issue_resp.json()["credential_offer_uri"]
 
     # 3. Extract pre-authorized code from offer URI
-    assert "credential_offer=" in offer_uri
+    assert "credential_offer_uri=" in offer_uri
     import urllib.parse
     qs = urllib.parse.parse_qs(urllib.parse.urlparse(offer_uri).query)
-    offer_data = json.loads(urllib.parse.unquote(qs["credential_offer"][0]))
+    ref = qs["credential_offer_uri"][0]
+    offer_resp = await client.get(urllib.parse.urlparse(ref).path)
+    assert offer_resp.status_code == 200
+    offer_data = offer_resp.json()
+    assert offer_data["credential_configuration_ids"] == ["CampusID"]
     pre_auth_code = offer_data["grants"]["urn:ietf:params:oauth:grant-type:pre-authorized_code"]["pre-authorized_code"]
 
     # 4. Exchange code for access token & c_nonce
@@ -251,3 +255,51 @@ async def test_direct_wallet_presentation_endpoint(client):
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "valid"
+
+
+async def _offer_code(client):
+    import urllib.parse
+    admin = await token(client, "admin", "admin123")
+    roll = f"IN{int(time.time() * 1000) % 10**9}"
+    r = await client.post("/api/v1/credentials/issue", headers=admin, json={
+        "name": "Inji Tester", "roll_number": roll, "branch": "CSE", "valid_until": "2030-12-31"})
+    assert r.status_code == 201
+    ref = urllib.parse.parse_qs(urllib.parse.urlparse(r.json()["credential_offer_uri"]).query)["credential_offer_uri"][0]
+    offer = (await client.get(urllib.parse.urlparse(ref).path)).json()
+    return offer["grants"]["urn:ietf:params:oauth:grant-type:pre-authorized_code"]["pre-authorized_code"]
+
+
+def _proof(c_nonce, aud):
+    holder_key, _, holder_did, _ = _make_test_holder()
+    head = b64url(json.dumps({"alg": "ES256", "typ": "openid4vci-proof+jwt", "kid": holder_did}).encode())
+    pay = b64url(json.dumps({"aud": aud, "iat": int(time.time()), "nonce": c_nonce}).encode())
+    r, s = decode_dss_signature(holder_key.sign(f"{head}.{pay}".encode(), ec.ECDSA(hashes.SHA256())))
+    return f"{head}.{pay}.{b64url(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
+
+
+@pytest.mark.asyncio
+async def test_standard_wallet_flow_form_token_and_proofs_list(client):
+    """What a standards-based wallet sends: form-encoded token request, `proofs` list, config id."""
+    code = await _offer_code(client)
+    tr = await client.post("/api/v1/issuer/token", data={
+        "grant_type": "urn:ietf:params:oauth:grant-type:pre-authorized_code",
+        "pre-authorized_code": code})
+    assert tr.status_code == 200
+    t = tr.json()
+    cr = await client.post("/api/v1/issuer/credential",
+        headers={"Authorization": f"Bearer {t['access_token']}"},
+        json={"credential_configuration_id": "CampusID",
+              "proofs": {"jwt": [_proof(t["c_nonce"], "http://localhost:8000")]}})
+    assert cr.status_code == 200
+    assert "~" in cr.json()["credential"]
+
+
+@pytest.mark.asyncio
+async def test_proof_for_another_issuer_is_rejected(client):
+    code = await _offer_code(client)
+    t = (await client.post("/api/v1/issuer/token", data={"grant_type": "x", "pre-authorized_code": code})).json()
+    cr = await client.post("/api/v1/issuer/credential",
+        headers={"Authorization": f"Bearer {t['access_token']}"},
+        json={"proof": {"proof_type": "jwt", "jwt": _proof(t["c_nonce"], "https://evil.example")}})
+    assert cr.status_code == 400
+    assert cr.json()["detail"]["error"]["code"] == "INVALID_PROOF_AUDIENCE"
