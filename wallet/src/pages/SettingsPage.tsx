@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { Input } from '../components/ui/input';
 import { getOrCreateHolderKey, resetWallet } from '../services/storage';
+import { isValidPin, pinVault } from '../services/pinVault';
 import { HolderKeyPair } from '../services/crypto';
 import {
   Shield,
@@ -21,6 +23,7 @@ interface SettingsPageProps {
   onLogout: () => void;
   onNotification: (msg: string) => void;
   onResetWallet: () => Promise<void>;
+  onLockWallet: () => void;
   issuedCount: number;
   uploadedCount: number;
 }
@@ -30,6 +33,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onLogout,
   onNotification,
   onResetWallet,
+  onLockWallet,
   issuedCount,
   uploadedCount,
 }) => {
@@ -49,6 +53,31 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setCopiedKey(true);
       onNotification('Copied DID:JWK to clipboard.');
       setTimeout(() => setCopiedKey(false), 2500);
+    }
+  };
+
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  const handleChangePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    if (!isValidPin(currentPin) || !isValidPin(newPin)) {
+      setPinError('Both PINs must be exactly 6 digits.');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      await pinVault.changePin(currentPin, newPin);
+      setCurrentPin('');
+      setNewPin('');
+      onNotification('Wallet PIN changed.');
+    } catch (err: any) {
+      setPinError(err.message || 'Could not change the PIN.');
+    } finally {
+      setPinBusy(false);
     }
   };
 
@@ -274,6 +303,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <p className="text-xl font-bold text-slate-900 mt-1">{uploadedCount}</p>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          {/* Vault PIN */}
+          <Card className="bg-white border-slate-200 rounded-xl overflow-hidden">
+            <CardContent className="p-6 space-y-4">
+              <div>
+                <h3 className="font-bold text-sm text-slate-900">Wallet PIN</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Your credentials are encrypted on this device. The wallet locks itself after 5 minutes of inactivity.
+                </p>
+              </div>
+
+              <form onSubmit={handleChangePin} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="Current PIN"
+                  value={currentPin}
+                  onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="text-xs font-mono"
+                />
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="New PIN"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="text-xs font-mono"
+                />
+                <Button type="submit" size="sm" disabled={pinBusy} className="text-xs">
+                  Change PIN
+                </Button>
+              </form>
+              {pinError && <p className="text-xs text-red-600">{pinError}</p>}
+
+              <Button type="button" size="sm" variant="outline" onClick={onLockWallet} className="text-xs">
+                Lock wallet now
+              </Button>
             </CardContent>
           </Card>
 
