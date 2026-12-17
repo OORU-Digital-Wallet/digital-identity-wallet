@@ -91,7 +91,12 @@ export const claimCredentialFromOffer = async (
   }
 
   // 2. Exchange pre-authorized code for token and c_nonce
-  const preAuthCode = parsedOffer.pre_authorized_code || 'demo_code';
+  const preAuthCode = parsedOffer.pre_authorized_code;
+  if (!preAuthCode) {
+    throw new Error(
+      'This offer has no pre-authorized code. Ask the issuer to create a new credential offer.'
+    );
+  }
   const tokenResp = await fetch(tokenEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
