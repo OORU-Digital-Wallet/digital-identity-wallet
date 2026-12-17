@@ -56,7 +56,7 @@ export const generateHolderKeyPair = async (): Promise<HolderKeyPair> => {
       name: 'ECDSA',
       namedCurve: 'P-256',
     },
-    true, // extractable for local vault serialization
+    false, // private key can be used for signing but never exported; the public key stays exportable
     ['sign', 'verify']
   );
 

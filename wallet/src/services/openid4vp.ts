@@ -9,6 +9,7 @@ import { VerifierPresentationRequest, PresentationSubmission } from '../types/pr
 import { CampusIdClaims, SDJWTCredential } from '../types/campusId';
 import { createSelectiveDisclosurePresentation } from './sdjwt';
 import { getOrCreateHolderKey, logSharedHistory } from './storage';
+import { recordReceipt } from './receiptLog';
 
 export const parsePresentationRequest = (qrOrUri: string): VerifierPresentationRequest | null => {
   try {
@@ -113,6 +114,14 @@ export const submitPresentationProof = async (
   } catch (netErr: any) {
     // If it's a verification failure from the server, propagate it
     if (netErr.message && netErr.message.includes('Verifier rejected')) {
+      await recordReceipt({
+        event: 'share_rejected',
+        counterparty: request.verifier.domain,
+        credentialId: credential.id,
+        fields: allowedClaims,
+        outcome: 'verifier rejected',
+        payload: disclosure.token,
+      });
       throw netErr;
     }
     // Network dispatch failed
@@ -132,6 +141,14 @@ export const submitPresentationProof = async (
     outcome: 'ACCEPTED',
   });
 
+  await recordReceipt({
+    event: 'credential_shared',
+    counterparty: request.verifier.domain,
+    credentialId: credential.id,
+    fields: allowedClaims,
+    outcome: 'accepted',
+    payload: disclosure.token,
+  });
 
   return {
     success: true,

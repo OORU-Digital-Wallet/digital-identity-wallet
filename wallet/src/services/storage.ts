@@ -14,13 +14,15 @@ import { SDJWTCredential } from '../types/campusId';
 import { SharedHistoryEntry } from '../types/history';
 import { generateHolderKeyPair, HolderKeyPair } from './crypto';
 import { Envelope, pinVault } from './pinVault';
+import type { Receipt } from './receipts';
 
 const DB_NAME = 'inji_wallet_vault_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_KEYS = 'vault_keys';
 const STORE_CREDS = 'vault_credentials';
 const STORE_HISTORY = 'vault_history';
 const STORE_UPLOADS = 'vault_uploads';
+const STORE_RECEIPTS = 'vault_receipts';
 
 export interface UploadedDocument {
   id: string;
@@ -37,6 +39,7 @@ let memKey: HolderKeyPair | null = null;
 let memCredentials: SDJWTCredential[] = [];
 let memHistory: SharedHistoryEntry[] = [];
 let memUploads: UploadedDocument[] = [];
+let memReceipts: Receipt[] = [];
 
 const openVaultDb = (): Promise<IDBDatabase | null> => {
   return new Promise((resolve) => {
@@ -57,6 +60,9 @@ const openVaultDb = (): Promise<IDBDatabase | null> => {
       }
       if (!db.objectStoreNames.contains(STORE_UPLOADS)) {
         db.createObjectStore(STORE_UPLOADS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_RECEIPTS)) {
+        db.createObjectStore(STORE_RECEIPTS, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -136,6 +142,7 @@ export const clearMemoryCaches = (): void => {
   memCredentials = [];
   memHistory = [];
   memUploads = [];
+  memReceipts = [];
 };
 
 /**
@@ -304,6 +311,25 @@ export const logSharedHistory = async (
 };
 
 /**
+ * The receipt chain is kept as one encrypted record.
+ */
+export const getReceiptChain = async (): Promise<Receipt[]> => {
+  const db = await openVaultDb();
+  if (!db) return memReceipts;
+  const rows = await dbGetAll(db, STORE_RECEIPTS);
+  const row = rows.find((r) => r.id === 'chain');
+  memReceipts = row ? await pinVault.decryptJson<Receipt[]>(row.enc) : [];
+  return memReceipts;
+};
+
+export const saveReceiptChain = async (chain: Receipt[]): Promise<void> => {
+  memReceipts = chain;
+  const db = await openVaultDb();
+  if (!db) return;
+  await dbPut(db, STORE_RECEIPTS, { id: 'chain', enc: await pinVault.encryptJson(chain) });
+};
+
+/**
  * Resets and completely wipes all vault keys, credentials, and history.
  */
 export const resetWallet = async (): Promise<void> => {
@@ -315,11 +341,12 @@ export const resetWallet = async (): Promise<void> => {
 
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction([STORE_KEYS, STORE_CREDS, STORE_HISTORY, STORE_UPLOADS], 'readwrite');
+      const tx = db.transaction([STORE_KEYS, STORE_CREDS, STORE_HISTORY, STORE_UPLOADS, STORE_RECEIPTS], 'readwrite');
       tx.objectStore(STORE_KEYS).clear();
       tx.objectStore(STORE_CREDS).clear();
       tx.objectStore(STORE_HISTORY).clear();
       tx.objectStore(STORE_UPLOADS).clear();
+      tx.objectStore(STORE_RECEIPTS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {

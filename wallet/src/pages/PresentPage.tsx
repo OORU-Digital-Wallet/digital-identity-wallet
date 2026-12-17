@@ -39,6 +39,13 @@ export const PresentPage: React.FC<PresentPageProps> = ({
     }
   }, [initialRequest]);
 
+  // Credentials can finish loading after this page opens (for example right after unlocking)
+  useEffect(() => {
+    if (!selectedCred && credentials.length > 0) {
+      setSelectedCred(credentials[0]);
+    }
+  }, [credentials, selectedCred]);
+
   useEffect(() => {
     if (activeRequest) {
       const initial: Record<string, boolean> = {};
