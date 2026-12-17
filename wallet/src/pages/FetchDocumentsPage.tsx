@@ -110,8 +110,7 @@ export const FetchDocumentsPage: React.FC<FetchDocumentsPageProps> = ({
 }) => {
   const [selectedIssuer, setSelectedIssuer] = useState<IssuerItem | null>(ISSUERS[0]);
   const [selectedDocId, setSelectedDocId] = useState<string>(ISSUERS[0].documents[0].id);
-  const [rollNumber, setRollNumber] = useState('CS2024-001');
-  const [fullName, setFullName] = useState('Alex Rivers');
+  const [offerInput, setOfferInput] = useState('');
   const [hasConsent, setHasConsent] = useState(true);
 
   // Status flow
@@ -137,33 +136,22 @@ export const FetchDocumentsPage: React.FC<FetchDocumentsPageProps> = ({
       return;
     }
 
+    const offer = offerInput.trim();
+    if (!offer) {
+      onNotification('Paste the credential offer your college issued.');
+      return;
+    }
+
     setStatus('fetching');
     setErrorMessage('');
-    setStatusMessage('Connecting to OpenID4VCI Issuer endpoint...');
+    setStatusMessage('Connecting to the issuer...');
 
     try {
-      // Step 1: Pre-authorized token exchange
-      setStatusMessage('Requesting pre-authorized authorization token...');
-      const tokenResp = await fetch('http://localhost:8000/api/v1/issuer/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          grant_type: 'urn:ietf:params:oauth:grant-type:pre-authorized_code',
-          pre_authorized_code: 'demo_code',
-        }),
-      }).catch(() => null);
-
-      if (!tokenResp || !tokenResp.ok) {
-        throw new Error('Could not establish connection with Inji Certify backend on http://localhost:8000.');
-      }
-
-      // Step 2: Protocol claim with holder key binding
+      // Redeem the offer issued by the college: token exchange, holder key binding, credential
       setStatusMessage('Binding P-256 holder key and fetching SD-JWT credential...');
-      const offerUri =
-        'openid-credential-offer://?credential_issuer=http://localhost:8000&pre-authorized_code=demo_code';
-      const cred = await claimCredentialFromOffer(offerUri);
+      const cred = await claimCredentialFromOffer(offer);
 
-      // Step 3: Refresh local state
+      // Refresh local state
       setStatusMessage('Securing credential in local IndexedDB vault...');
       await onRefresh();
 
@@ -356,37 +344,23 @@ export const FetchDocumentsPage: React.FC<FetchDocumentsPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Required Parameters */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="roll-no" className="text-xs font-semibold text-slate-700">
-                        Roll Number / Student ID
-                      </Label>
-                      <Input
-                        id="roll-no"
-                        type="text"
-                        value={rollNumber}
-                        onChange={(e) => setRollNumber(e.target.value)}
-                        placeholder="e.g. CS2024-001"
-                        className="text-xs h-9 font-mono"
-                        required
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="full-name" className="text-xs font-semibold text-slate-700">
-                        Full Name (as registered)
-                      </Label>
-                      <Input
-                        id="full-name"
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Alex Rivers"
-                        className="text-xs h-9"
-                        required
-                      />
-                    </div>
+                  {/* Credential offer issued by the college */}
+                  <div className="space-y-1.5 pt-1">
+                    <Label htmlFor="offer-input" className="text-xs font-semibold text-slate-700">
+                      Credential offer from your college
+                    </Label>
+                    <Input
+                      id="offer-input"
+                      type="text"
+                      value={offerInput}
+                      onChange={(e) => setOfferInput(e.target.value)}
+                      placeholder="openid-credential-offer://?credential_offer=..."
+                      className="text-xs h-9 font-mono"
+                      required
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Your college creates this offer in its admin portal. Paste the offer link here.
+                    </p>
                   </div>
 
                   {/* Consent Checkbox */}
@@ -450,7 +424,7 @@ export const FetchDocumentsPage: React.FC<FetchDocumentsPageProps> = ({
                   <div className="pt-2">
                     <Button
                       type="submit"
-                      disabled={status === 'fetching' || !hasConsent}
+                      disabled={status === 'fetching' || !hasConsent || !offerInput.trim()}
                       className="w-full bg-blue-600 hover:bg-blue-700 text-white h-10 text-xs font-bold gap-2 shadow-sm"
                     >
                       {status === 'fetching' ? (
