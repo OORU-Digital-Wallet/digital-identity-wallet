@@ -13,6 +13,7 @@
 import { SDJWTCredential } from '../types/campusId';
 import { SharedHistoryEntry } from '../types/history';
 import { generateHolderKeyPair, HolderKeyPair } from './crypto';
+import { Envelope, pinVault } from './pinVault';
 
 const DB_NAME = 'inji_wallet_vault_db';
 const DB_VERSION = 2;
@@ -64,9 +65,84 @@ const openVaultDb = (): Promise<IDBDatabase | null> => {
 };
 
 /**
+ * Records in the credential, history and upload stores are encrypted with the PIN
+ * vault and kept as { id, enc }. Plaintext records from older versions are still
+ * readable and are encrypted the next time the wallet is unlocked.
+ */
+interface EncryptedRecord {
+  id: string;
+  enc: Envelope;
+}
+
+const isEncrypted = (r: any): r is EncryptedRecord => !!r && typeof r === 'object' && !!r.enc;
+
+const sealRecord = async (value: { id: string }): Promise<EncryptedRecord> => ({
+  id: value.id,
+  enc: await pinVault.encryptJson(value),
+});
+
+const openRecord = async <T>(r: any): Promise<T> => (isEncrypted(r) ? pinVault.decryptJson<T>(r.enc) : (r as T));
+
+const dbGetAll = (db: IDBDatabase, store: string): Promise<any[]> =>
+  new Promise((resolve) => {
+    try {
+      const req = db.transaction(store, 'readonly').objectStore(store).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+
+const dbPut = (db: IDBDatabase, store: string, record: unknown): Promise<void> =>
+  new Promise((resolve) => {
+    try {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+
+/** Decrypts every record in a store, skipping any that cannot be opened. */
+const readStore = async <T>(db: IDBDatabase, store: string): Promise<T[]> => {
+  const out: T[] = [];
+  for (const raw of await dbGetAll(db, store)) {
+    try {
+      out.push(await openRecord<T>(raw));
+    } catch {
+      // unreadable record: leave it untouched
+    }
+  }
+  return out;
+};
+
+/** Encrypts plaintext records left over from before the PIN vault existed. */
+export const migrateLegacyRecords = async (): Promise<void> => {
+  const db = await openVaultDb();
+  if (!db) return;
+  for (const store of [STORE_CREDS, STORE_HISTORY, STORE_UPLOADS]) {
+    for (const raw of await dbGetAll(db, store)) {
+      if (!isEncrypted(raw)) await dbPut(db, store, await sealRecord(raw));
+    }
+  }
+};
+
+/** Drops decrypted data from memory when the wallet locks. */
+export const clearMemoryCaches = (): void => {
+  memKey = null;
+  memCredentials = [];
+  memHistory = [];
+  memUploads = [];
+};
+
+/**
  * Retrieves or generates the holder's cryptographic P-256 keypair from the secure vault.
  */
 export const getOrCreateHolderKey = async (): Promise<HolderKeyPair> => {
+  if (!pinVault.isUnlocked()) throw new Error('Wallet is locked');
   if (memKey) return memKey;
 
   const db = await openVaultDb();
@@ -110,21 +186,8 @@ export const getStoredCredentials = async (): Promise<SDJWTCredential[]> => {
   if (!db) {
     return memCredentials;
   }
-
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_CREDS, 'readonly');
-      const store = tx.objectStore(STORE_CREDS);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        memCredentials = req.result || [];
-        resolve(memCredentials);
-      };
-      req.onerror = () => resolve(memCredentials);
-    } catch {
-      resolve(memCredentials);
-    }
-  });
+  memCredentials = await readStore<SDJWTCredential>(db, STORE_CREDS);
+  return memCredentials;
 };
 
 /**
@@ -143,18 +206,7 @@ export const saveCredential = async (cred: SDJWTCredential): Promise<void> => {
 
   const db = await openVaultDb();
   if (!db) return;
-
-  return new Promise((resolve, reject) => {
-    try {
-      const tx = db.transaction(STORE_CREDS, 'readwrite');
-      const store = tx.objectStore(STORE_CREDS);
-      store.put(cred);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    } catch (err) {
-      resolve();
-    }
-  });
+  await dbPut(db, STORE_CREDS, await sealRecord(cred));
 };
 
 /**
@@ -186,18 +238,8 @@ export const deleteCredential = removeCredential;
 export const getUploadedDocuments = async (): Promise<UploadedDocument[]> => {
   const db = await openVaultDb();
   if (!db) return memUploads;
-
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_UPLOADS, 'readonly');
-      const store = tx.objectStore(STORE_UPLOADS);
-      const req = store.getAll();
-      req.onsuccess = () => resolve((req.result as UploadedDocument[]) || []);
-      req.onerror = () => resolve(memUploads);
-    } catch {
-      resolve(memUploads);
-    }
-  });
+  memUploads = await readStore<UploadedDocument>(db, STORE_UPLOADS);
+  return memUploads;
 };
 
 /**
@@ -207,17 +249,7 @@ export const saveUploadedDocument = async (doc: UploadedDocument): Promise<void>
   memUploads = [doc, ...memUploads.filter((d) => d.id !== doc.id)];
   const db = await openVaultDb();
   if (!db) return;
-
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_UPLOADS, 'readwrite');
-      tx.objectStore(STORE_UPLOADS).put(doc);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  await dbPut(db, STORE_UPLOADS, await sealRecord(doc));
 };
 
 /**
@@ -246,24 +278,9 @@ export const deleteUploadedDocument = async (id: string): Promise<void> => {
 export const getSharedHistory = async (): Promise<SharedHistoryEntry[]> => {
   const db = await openVaultDb();
   if (!db) return memHistory;
-
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_HISTORY, 'readonly');
-      const store = tx.objectStore(STORE_HISTORY);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        memHistory = (req.result || []).sort(
-          (a: SharedHistoryEntry, b: SharedHistoryEntry) =>
-            new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-        );
-        resolve(memHistory);
-      };
-      req.onerror = () => resolve(memHistory);
-    } catch {
-      resolve(memHistory);
-    }
-  });
+  const entries = await readStore<SharedHistoryEntry>(db, STORE_HISTORY);
+  memHistory = entries.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  return memHistory;
 };
 
 /**
@@ -281,14 +298,7 @@ export const logSharedHistory = async (
   memHistory = [newEntry, ...memHistory];
 
   const db = await openVaultDb();
-  if (db) {
-    try {
-      const tx = db.transaction(STORE_HISTORY, 'readwrite');
-      tx.objectStore(STORE_HISTORY).put(newEntry);
-    } catch (e) {
-      // ignore
-    }
-  }
+  if (db) await dbPut(db, STORE_HISTORY, await sealRecord(newEntry));
 
   return newEntry;
 };
@@ -297,19 +307,19 @@ export const logSharedHistory = async (
  * Resets and completely wipes all vault keys, credentials, and history.
  */
 export const resetWallet = async (): Promise<void> => {
-  memKey = null;
-  memCredentials = [];
-  memHistory = [];
+  clearMemoryCaches();
+  await pinVault.wipe();
 
   const db = await openVaultDb();
   if (!db) return;
 
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction([STORE_KEYS, STORE_CREDS, STORE_HISTORY], 'readwrite');
+      const tx = db.transaction([STORE_KEYS, STORE_CREDS, STORE_HISTORY, STORE_UPLOADS], 'readwrite');
       tx.objectStore(STORE_KEYS).clear();
       tx.objectStore(STORE_CREDS).clear();
       tx.objectStore(STORE_HISTORY).clear();
+      tx.objectStore(STORE_UPLOADS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {

@@ -18,6 +18,7 @@ import { SDJWTCredential } from './types/campusId';
 import { VerifierPresentationRequest } from './types/presentation';
 import { SharedHistoryEntry } from './types/history';
 import {
+  clearMemoryCaches,
   getStoredCredentials,
   getSharedHistory,
   deleteCredential,
@@ -27,6 +28,8 @@ import {
   UploadedDocument,
 } from './services/storage';
 import { parsePresentationRequest } from './services/openid4vp';
+import { pinVault } from './services/pinVault';
+import { LockScreen } from './components/LockScreen';
 import { Check, X } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -42,6 +45,7 @@ export const App: React.FC = () => {
   const [uploads, setUploads] = useState<UploadedDocument[]>([]);
   const [history, setHistory] = useState<SharedHistoryEntry[]>([]);
   const [notification, setNotification] = useState<string | null>(null);
+  const [vaultState, setVaultState] = useState<'loading' | 'setup' | 'locked' | 'unlocked'>('loading');
 
   // Active Presentation / Inspection State
   const [activeInspectionCred, setActiveInspectionCred] = useState<SDJWTCredential | null>(null);
@@ -71,9 +75,48 @@ export const App: React.FC = () => {
     setHistory(hist);
   };
 
-  useEffect(() => {
-    refreshState();
+  const syncVaultState = async () => {
+    if (pinVault.isUnlocked()) setVaultState('unlocked');
+    else setVaultState((await pinVault.isSetUp()) ? 'locked' : 'setup');
+  };
 
+  const lockWallet = () => {
+    pinVault.lock();
+    clearMemoryCaches();
+    setCredentials([]);
+    setUploads([]);
+    setHistory([]);
+    setActiveInspectionCred(null);
+    setSelectedCredForPresent(null);
+    setVaultState('locked');
+  };
+
+  useEffect(() => {
+    syncVaultState();
+  }, []);
+
+  // Refresh data each time the wallet becomes unlocked
+  useEffect(() => {
+    if (vaultState === 'unlocked') refreshState();
+  }, [vaultState]);
+
+  // Lock automatically after 5 minutes without activity
+  useEffect(() => {
+    if (vaultState !== 'unlocked') return;
+    let timer = window.setTimeout(lockWallet, 5 * 60 * 1000);
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(lockWallet, 5 * 60 * 1000);
+    };
+    const events = ['pointerdown', 'keydown', 'scroll'] as const;
+    events.forEach((e) => window.addEventListener(e, reset));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, reset));
+    };
+  }, [vaultState]);
+
+  useEffect(() => {
     // Ingest URL queries if opened via deep-link or direct portal button
     const params = new URLSearchParams(window.location.search);
     const reqUri = params.get('request');
@@ -146,6 +189,23 @@ export const App: React.FC = () => {
     return <LandingPage onNavigate={navigate} />;
   }
 
+  // Authenticated users must unlock the vault before anything is shown
+  if (vaultState === 'loading') return null;
+  if (vaultState === 'setup' || vaultState === 'locked') {
+    return (
+      <LockScreen
+        mode={vaultState === 'setup' ? 'setup' : 'unlock'}
+        onUnlocked={() => setVaultState('unlocked')}
+        onErased={() => {
+          setCredentials([]);
+          setUploads([]);
+          setHistory([]);
+          setVaultState('setup');
+        }}
+      />
+    );
+  }
+
   // If authenticated, route inside the AppShell layout:
   const renderShellContent = () => {
     switch (currentRoute) {
@@ -203,7 +263,11 @@ export const App: React.FC = () => {
             currentUser={currentUser}
             onLogout={handleLogout}
             onNotification={showNotification}
-            onResetWallet={refreshState}
+            onResetWallet={async () => {
+              await refreshState();
+              await syncVaultState();
+            }}
+            onLockWallet={lockWallet}
             issuedCount={credentials.length}
             uploadedCount={uploads.length}
           />
