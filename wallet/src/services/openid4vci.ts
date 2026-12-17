@@ -64,12 +64,31 @@ export const parseCredentialOffer = (offerUrl: string): CredentialOfferPayload |
 };
 
 /**
+ * An offer can carry the offer itself (credential_offer=<json>) or point to it
+ * (credential_offer_uri=<https url>). For the second form, fetch the JSON and hand it on.
+ */
+export const resolveOfferByReference = async (offerInput: string): Promise<string> => {
+  const trimmed = offerInput.trim();
+  if (trimmed.startsWith('{')) return trimmed;
+  let ref: string | null = null;
+  try {
+    ref = new URL(trimmed.replace('openid-credential-offer://', 'https://placeholder/')).searchParams.get('credential_offer_uri');
+  } catch {
+    return trimmed;
+  }
+  if (!ref) return trimmed;
+  const resp = await fetch(ref);
+  if (!resp.ok) throw new Error('Could not fetch the credential offer. Ask the issuer for a new one.');
+  return JSON.stringify(await resp.json());
+};
+
+/**
  * Executes a genuine OpenID4VCI exchange with the configured issuer.
  */
 export const claimCredentialFromOffer = async (
   offerInput: string
 ): Promise<SDJWTCredential> => {
-  const parsedOffer = parseCredentialOffer(offerInput);
+  const parsedOffer = parseCredentialOffer(await resolveOfferByReference(offerInput));
   if (!parsedOffer) {
     throw new Error('Invalid or unparseable credential offer format');
   }

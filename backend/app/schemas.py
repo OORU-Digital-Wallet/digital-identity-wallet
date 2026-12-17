@@ -97,9 +97,15 @@ class VciTokenResponse(BaseModel):
 
 
 class VciCredentialRequest(BaseModel):
-    format: str = "vc+sd-jwt"
-    vct: str = "CampusID"
-    proof: dict
+    """Credential request. Wallets built for different OpenID4VCI drafts send different shapes:
+    format + vct (draft 13), credential_configuration_id (later drafts), and either a single
+    `proof` or a `proofs` object holding a list of JWTs."""
+
+    format: str | None = "vc+sd-jwt"
+    vct: str | None = "CampusID"
+    credential_configuration_id: str | None = None
+    proof: dict | None = None
+    proofs: dict | None = None
 
 
 class VciCredentialResponse(BaseModel):

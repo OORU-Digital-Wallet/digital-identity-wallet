@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.certify_client import CertifyClient, OFFER_STORE, VCI_TOKENS, get_certify_client
+from app.certify_client import CertifyClient, OFFER_BY_ID, OFFER_STORE, VCI_TOKENS, get_certify_client
 from app.config import settings
 from app.db import get_session
 from app.deps import current_user, require_admin, require_verifier
@@ -95,9 +95,12 @@ async def get_issuer_metadata() -> dict[str, Any]:
         "credential_issuer": settings.public_base_url,
         "credential_endpoint": f"{settings.public_base_url}/api/v1/issuer/credential",
         "token_endpoint": f"{settings.public_base_url}/api/v1/issuer/token",
+        "authorization_servers": [settings.public_base_url],
+        "display": [{"name": "Campus ID Issuer", "locale": "en"}],
         "credential_configurations_supported": {
             "CampusID": {
                 "format": "vc+sd-jwt",
+                "display": [{"name": "Campus ID", "locale": "en", "background_color": "#12107c", "text_color": "#ffffff"}],
                 "scope": "campus_id_vc_sdjwt",
                 "vct": "CampusID",
                 "cryptographic_binding_methods_supported": ["did:jwk", "jwk"],
@@ -118,10 +121,43 @@ async def get_issuer_metadata() -> dict[str, Any]:
     }
 
 
+@router.get("/issuer/credential-offers/{offer_id}")
+async def get_credential_offer(offer_id: str) -> dict[str, Any]:
+    """Serves an offer by reference (credential_offer_uri)."""
+    offer = OFFER_BY_ID.get(offer_id)
+    if not offer:
+        raise api_error(404, "OFFER_NOT_FOUND", "Unknown or expired credential offer")
+    return offer
+
+
+@router.get("/.well-known/oauth-authorization-server")
+async def get_auth_server_metadata() -> dict[str, Any]:
+    base = settings.public_base_url.rstrip("/")
+    return {
+        "issuer": settings.public_base_url,
+        "token_endpoint": f"{base}/api/v1/issuer/token",
+        "grant_types_supported": ["urn:ietf:params:oauth:grant-type:pre-authorized_code"],
+        "pre-authorized_grant_anonymous_access_supported": True,
+    }
+
+
 @router.post("/issuer/token", response_model=VciTokenResponse)
-async def exchange_vci_token(body: VciTokenRequest) -> VciTokenResponse:
-    """OpenID4VCI token endpoint exchanging pre-authorized code for an issuance token."""
-    code = body.pre_authorized_code
+async def exchange_vci_token(request: Request) -> VciTokenResponse:
+    """OpenID4VCI token endpoint exchanging pre-authorized code for an issuance token.
+
+    Accepts form-encoded bodies (what standard wallets send, with `pre-authorized_code`) and
+    JSON bodies (our own wallet, with `pre_authorized_code`).
+    """
+    ctype = request.headers.get("content-type", "")
+    if "application/json" in ctype:
+        data = await request.json()
+    else:
+        data = dict(urllib.parse.parse_qsl((await request.body()).decode(), keep_blank_values=True))
+    if not isinstance(data, dict):
+        raise api_error(400, "INVALID_REQUEST", "Malformed token request")
+    code = data.get("pre-authorized_code") or data.get("pre_authorized_code")
+    if not code:
+        raise api_error(400, "INVALID_REQUEST", "Missing pre-authorized code")
     offer = OFFER_STORE.get(code)
     if not offer:
         raise api_error(400, "INVALID_GRANT", "Unknown or expired pre-authorized code")
@@ -153,13 +189,17 @@ async def issue_vci_credential(
     if not session or session["expires_at"] < time.time():
         raise api_error(401, "EXPIRED_TOKEN", "Issuance token is invalid or expired")
 
-    # 1. Verify holder proof of possession (JWT)
+    # 1. Verify holder proof of possession (JWT). Accept `proof` (single) or `proofs.jwt` (list).
+    if body.credential_configuration_id and body.credential_configuration_id != "CampusID":
+        raise api_error(400, "UNSUPPORTED_CREDENTIAL", "Unknown credential configuration")
     proof_obj = body.proof
-    if not isinstance(proof_obj, dict) or proof_obj.get("proof_type") != "jwt":
-        raise api_error(400, "INVALID_PROOF", "Proof must be a JWT")
-    proof_jwt = proof_obj.get("jwt")
+    proof_jwt = None
+    if isinstance(proof_obj, dict) and proof_obj.get("proof_type") == "jwt":
+        proof_jwt = proof_obj.get("jwt")
+    elif isinstance(body.proofs, dict) and isinstance(body.proofs.get("jwt"), list) and body.proofs["jwt"]:
+        proof_jwt = body.proofs["jwt"][0]
     if not proof_jwt or not isinstance(proof_jwt, str):
-        raise api_error(400, "INVALID_PROOF", "Missing proof JWT")
+        raise api_error(400, "INVALID_PROOF", "A JWT proof of possession is required")
 
     try:
         proof_hdr, proof_pay = _jwt_parts(proof_jwt)
@@ -187,9 +227,11 @@ async def issue_vci_credential(
     expected_c_nonce = session["c_nonce"]
     if proof_pay.get("nonce") != expected_c_nonce:
         raise api_error(400, "INVALID_NONCE", "Proof nonce does not match issuer c_nonce")
-    if proof_pay.get("aud") not in (settings.public_base_url, settings.public_base_url.rstrip("/")):
-        # Tolerant of trailing slash
-        pass
+    aud = proof_pay.get("aud")
+    aud_list = aud if isinstance(aud, list) else [aud]
+    allowed = {settings.public_base_url, settings.public_base_url.rstrip("/")}
+    if not any(isinstance(a, str) and a.rstrip("/") in {x.rstrip("/") for x in allowed} for a in aud_list):
+        raise api_error(400, "INVALID_PROOF_AUDIENCE", "Proof audience does not match this issuer")
 
     # 2. Issue authentic SD-JWT credential bound to holder cnf
     claims = session["claims"]
