@@ -137,6 +137,8 @@ async def get_auth_server_metadata() -> dict[str, Any]:
         "issuer": settings.public_base_url,
         "token_endpoint": f"{base}/api/v1/issuer/token",
         "grant_types_supported": ["urn:ietf:params:oauth:grant-type:pre-authorized_code"],
+        "response_types_supported": ["token"],
+        "token_endpoint_auth_methods_supported": ["none"],
         "pre-authorized_grant_anonymous_access_supported": True,
     }
 

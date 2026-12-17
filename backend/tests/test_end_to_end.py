@@ -303,3 +303,11 @@ async def test_proof_for_another_issuer_is_rejected(client):
         json={"proof": {"proof_type": "jwt", "jwt": _proof(t["c_nonce"], "https://evil.example")}})
     assert cr.status_code == 400
     assert cr.json()["detail"]["error"]["code"] == "INVALID_PROOF_AUDIENCE"
+
+
+@pytest.mark.asyncio
+async def test_auth_server_metadata_served_at_root(client):
+    for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+        r = await client.get(path)
+        assert r.status_code == 200
+        assert r.json()["token_endpoint"].endswith("/api/v1/issuer/token")

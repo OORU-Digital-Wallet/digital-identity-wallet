@@ -43,6 +43,14 @@ async def root_issuer_metadata():
     return await get_issuer_metadata()
 
 
+@app.get("/.well-known/oauth-authorization-server")
+@app.get("/.well-known/openid-configuration")
+async def root_auth_server_metadata():
+    """Wallets look for the authorization server's metadata at the root of the issuer URL."""
+    from app.routers.api import get_auth_server_metadata
+    return await get_auth_server_metadata()
+
+
 _portals = Path(__file__).resolve().parents[2] / "portals"
 if not (_portals / "admin").is_dir():
     _portals = Path(__file__).resolve().parent.parent / "portals"
